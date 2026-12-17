@@ -35,6 +35,9 @@ SELF=$(readlink -f "$0" 2>/dev/null || perl -MCwd=abs_path -e 'print abs_path($A
 
 TARGETS=""; TG_TOKEN=""; TG_CHAT=""; NODE_NAME="$(hostname)"; WARN_DAYS=14; UI_LANG=${UI_LANG:-zh}
 CLI_LANG=""
+CN_CHECK=0
+CLI_CN=""
+CN_HELPER="$(dirname "$SELF")/reality_cn.pl"
 ACTION="run"
 ARGS=()
 
@@ -60,6 +63,8 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --en) CLI_LANG="en" ;;
     --zh) CLI_LANG="zh" ;;
+    --cn) CLI_CN=1 ;;
+    --no-cn) CLI_CN=0 ;;
     --install) ACTION="install" ;;
     --uninstall) ACTION="uninstall" ;;
     --test) ACTION="test" ;;
@@ -102,12 +107,14 @@ load_config() {
       TG_CHAT) TG_CHAT=$value ;;
       WARN_DAYS) WARN_DAYS=$value ;;
       UI_LANG) UI_LANG=$value ;;
+      CN_CHECK) CN_CHECK=$value ;;
       *) return 1 ;;
     esac
   done < "$CONF"
   [[ -z "$TG_TOKEN" || "$TG_TOKEN" =~ ^[0-9]+:[A-Za-z0-9_-]+$ ]] || return 1
   [[ -z "$TG_CHAT" || "$TG_CHAT" =~ ^(-?[0-9]+|@[A-Za-z0-9_]+)$ ]] || return 1
   [[ "$WARN_DAYS" =~ ^[0-9]{1,6}$ ]] || return 1
+  [[ "$CN_CHECK" = 0 || "$CN_CHECK" = 1 ]] || return 1
   [[ "$UI_LANG" = zh || "$UI_LANG" = en ]]
 }
 
@@ -116,6 +123,7 @@ case "$ACTION" in
   *) load_config || die "$(msg '配置文件无效或无法读取' 'Invalid or unreadable configuration')" ;;
 esac
 [ -n "$CLI_LANG" ] && UI_LANG="$CLI_LANG"
+[ -z "$CLI_CN" ] || CN_CHECK=$CLI_CN
 
 show_help() {
   if [ "$UI_LANG" = "en" ]; then
@@ -127,6 +135,7 @@ Usage:
   bash reality_target_monitor.sh --test                         Run check once & send a test Telegram alert
   bash reality_target_monitor.sh --uninstall                    Remove cron job
   bash reality_target_monitor.sh --en | --zh                    Switch English / Chinese output
+  bash reality_target_monitor.sh --cn | --no-cn                 Include / disable public China evidence (sends names to GreatFire)
 
 Config file (/etc/reality-monitor.conf):
   TARGETS="www.cisco.com"    Space-separated camouflage domains monitored on this node
@@ -134,6 +143,7 @@ Config file (/etc/reality-monitor.conf):
   TG_TOKEN=""  TG_CHAT=""    Optional Telegram Bot token & chat_id (logs only if empty)
   WARN_DAYS=14               Alert when certificate expires in fewer than WARN_DAYS days
   UI_LANG="en"               Alert language ("zh" or "en")
+  CN_CHECK=0                 Optional GreatFire and GFWList lookup (0 or 1)
 EOF
   else
     cat <<'EOF'
@@ -144,6 +154,7 @@ EOF
   bash reality_target_monitor.sh --test                        检查一次并发送测试提醒，确认 Telegram 可收到
   bash reality_target_monitor.sh --uninstall                   删除定时任务
   bash reality_target_monitor.sh --en | --zh                   切换英文 / 中文输出
+  bash reality_target_monitor.sh --cn | --no-cn                开启 / 关闭大陆可达性参考（将域名发送至 GreatFire）
 
 配置文件 /etc/reality-monitor.conf（--install 会自动生成，可手动编辑）：
   TARGETS="www.cisco.com"          本节点在用的伪装目标（多个用空格分隔）
@@ -151,6 +162,7 @@ EOF
   TG_TOKEN=""  TG_CHAT=""          Telegram 机器人 token 与接收方 chat_id（留空则仅写日志）
   WARN_DAYS=14                     证书剩余天数少于该值时提前告警
   UI_LANG="zh"                     告警语言（zh 或 en）
+  CN_CHECK=0                       是否查询 GreatFire 和 GFWList（1 开启）
 EOF
   fi
 }
@@ -340,10 +352,39 @@ check_one() {
   return 0
 }
 
+# Third-party observations are independent from local uptime. Preserve the last
+# usable observation on outages and retry changes after delivery failures.
+check_cn_changes() {
+  local track=$1 rows host state summary path previous
+  local status=0
+  shift
+  if ! rows=$(perl "$CN_HELPER" monitor "$UI_LANG" "$@"); then
+    log "$(msg '大陆可达性检查不可用' 'China evidence check unavailable')"
+    return 0
+  fi
+  while IFS=$'\t' read -r host state summary; do
+    valid_domain "$host" || continue
+    log "$summary"
+    [ "$track" = 1 ] && [ "$state" != unknown ] || continue
+    path="$STATE_DIR/$host.cn"
+    mkdir -p "$STATE_DIR" || continue
+    previous=$(cat "$path" 2>/dev/null || true)
+    [ "$state" != "$previous" ] || continue
+    if [ "$state" != reachable ] || [ -n "$previous" ]; then
+      if ! notify "$(msg '大陆可达性记录变化' 'China evidence changed') — $summary"; then
+        status=2
+        continue
+      fi
+    fi
+    printf '%s\n' "$state" > "$path"
+  done <<<"$rows"
+  return "$status"
+}
+
 run_check() {
   local list=${1:-$TARGETS} track=${2:-1}
   [ -n "$list" ] || die "$(msg '未配置伪装目标：请先运行 --install 域名（或用 --check 域名 临时检查）' 'No targets configured: run --install <domain> first (or --check <domain>)')"
-  local d item all=""
+  local d item all="" status=0
   local domains=()
   read -r -a domains <<<"$list"
   [ "${#domains[@]}" -gt 0 ] || die "$(msg '未配置伪装目标' 'No targets configured')"
@@ -358,12 +399,15 @@ run_check() {
     fi
   done
   if [ -n "$all" ]; then
-    notify "$(msg '伪装目标异常：' 'REALITY target issue(s):')"$'\n'"${all%$'\n'}" || return 2
-    return 1
+    status=1
+    notify "$(msg '伪装目标异常：' 'REALITY target issue(s):')"$'\n'"${all%$'\n'}" || status=2
   else
-    log "$(msg "全部正常：$list" "All targets healthy: $list")"
-    return 0
+    log "$(msg "本机检查全部正常：$list" "All targets healthy (local): $list")"
   fi
+  if [ "$CN_CHECK" = 1 ]; then
+    check_cn_changes "$track" "${domains[@]}" || status=2
+  fi
+  return "$status"
 }
 
 save_config() (
@@ -382,15 +426,18 @@ TG_TOKEN=""
 TG_CHAT=""
 WARN_DAYS=14
 UI_LANG="$UI_LANG"
+CN_CHECK=$CN_CHECK
 EOF
   else
-    awk -v t="$TARGETS" -v l="$UI_LANG" '
+    awk -v t="$TARGETS" -v l="$UI_LANG" -v c="$CN_CHECK" '
       /^[[:space:]]*TARGETS[[:space:]]*=/ { print "TARGETS=\"" t "\""; st=1; next }
       /^[[:space:]]*UI_LANG[[:space:]]*=/ { print "UI_LANG=\"" l "\""; sl=1; next }
+      /^[[:space:]]*CN_CHECK[[:space:]]*=/ { print "CN_CHECK=" c; sc=1; next }
       { print }
       END {
         if (!st) print "TARGETS=\"" t "\""
         if (!sl) print "UI_LANG=\"" l "\""
+        if (!sc) print "CN_CHECK=" c
       }' "$CONF" > "$tmp_conf"
   fi || exit 1
   mv -f "$tmp_conf" "$CONF"
@@ -426,6 +473,12 @@ case "$ACTION" in
     [ ${#ARGS[@]} -gt 0 ] || die "$(msg '用法：--install 域名1 [域名2 ...]' 'Usage: --install domain1 [domain2 ...]')"
     [ "$(id -u)" = 0 ] || die "$(msg '安装定时任务需要 root 权限（临时测试请用 --check）' 'Root privileges required for --install (use --check for non-root testing)')"
     TARGETS="${ARGS[*]}"
+    if [ "$CN_CHECK" = 1 ]; then
+      [ -f "$CN_HELPER" ] || die "$(msg '缺少同目录的 reality_cn.pl' 'Missing reality_cn.pl next to monitor')"
+      if [ "$CN_HELPER" != /usr/local/bin/reality_cn.pl ]; then
+        install -m 644 "$CN_HELPER" /usr/local/bin/reality_cn.pl || die 'Cannot install reality_cn.pl'
+      fi
+    fi
     save_config || die "$(msg '无法安全写入配置文件' 'Could not save configuration securely')"
     install -m 755 "$SELF" /usr/local/bin/reality-target-monitor || die "$(msg '安装脚本失败' 'Script installation failed')"
     update_cron || die "$(msg '安装定时任务失败' 'Cron installation failed')"

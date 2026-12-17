@@ -9,6 +9,8 @@
 #   bash reality_target_check.sh --jobs 2          限制并发，默认网段 16、域名 4
 #   bash reality_target_check.sh --ip 1.2.3.4      手动指定节点公网 IP（NAT / 多出口时使用）
 #   bash reality_target_check.sh --json [...]      输出 JSON（便于自动化脚本集成）
+#   bash reality_target_check.sh --cn [域名...]    附加 GreatFire 与 GFWList 公开记录
+#   bash reality_target_check.sh --cn-only [域名...]  仅查询记录，不连接目标
 #   bash reality_target_check.sh --en [...]        英文输出 / English output
 #   bash reality_target_check.sh 域名1 域名2 ...   只检查指定域名 / Check specific domains only
 #
@@ -27,6 +29,7 @@ SCAN_REQUESTED=0
 WIDE=0
 NO_SCAN=0
 JSON_OUT=0
+CN_MODE=off
 NODE_IP=""
 CA_FILE=${SSL_CERT_FILE:-}
 DOMAINS=()
@@ -62,6 +65,8 @@ Usage:
   bash reality_target_check.sh --jobs 2          Cap concurrency at 1-64 (defaults: 16 for scanning, 4 for domain checks)
   bash reality_target_check.sh --ip 1.2.3.4      Specify node public IPv4 manually (for NAT / multi-homed servers)
   bash reality_target_check.sh --json [...]      Output structured JSON to stdout (progress logs go to stderr)
+  bash reality_target_check.sh --cn [domains]   Add China evidence (sends explicit or built-in hostnames to GreatFire)
+  bash reality_target_check.sh --cn-only [...]  Only query GreatFire and GFWList, no direct target checks
   bash reality_target_check.sh --en | --zh       Force English or Chinese UI
   bash reality_target_check.sh d1.com d2.com     Validate and benchmark specific domains only
 
@@ -79,6 +84,8 @@ EOF
   bash reality_target_check.sh --jobs 2          设置并发上限 1–64（默认网段扫描 16、域名检查 4）
   bash reality_target_check.sh --ip 1.2.3.4      手动指定节点公网 IP（NAT 或多出口机器自动识别不准时使用）
   bash reality_target_check.sh --json [...]      以 JSON 格式输出结果（进度信息输出到 stderr）
+  bash reality_target_check.sh --cn [域名...]    附加大陆可达性证据（将指定或内置域名发送到 GreatFire）
+  bash reality_target_check.sh --cn-only [...]  只查 GreatFire 和 GFWList，不直接连接目标
   bash reality_target_check.sh --en | --zh       切换英文 / 中文输出
   bash reality_target_check.sh 域名1 域名2 ...   只检查你指定的域名
 
@@ -95,6 +102,8 @@ while [ $# -gt 0 ]; do
     --wide) SCAN_REQUESTED=1; WIDE=1 ;;
     --no-scan|--builtin-only) NO_SCAN=1 ;;
     --json) JSON_OUT=1 ;;
+    --cn) [ "$CN_MODE" = only ] || CN_MODE=on ;;
+    --cn-only) CN_MODE=only; NO_SCAN=1 ;;
     --en) UI_LANG="en" ;;
     --zh) UI_LANG="zh" ;;
     --ip)
@@ -128,6 +137,39 @@ valid_ipv4() {
   [[ "$1" =~ $pattern ]]
 }
 [ -z "$NODE_IP" ] || valid_ipv4 "$NODE_IP" || die "$(msg '错误：--ip 需要有效的 IPv4 地址' 'Error: --ip requires a valid IPv4 address')"
+
+# Independent evidence for requested names, even if they fail local checks.
+# Never upload targets discovered by a subnet scan.
+CN_FIELD=""
+CN_TABLE=""
+if [ "$CN_MODE" != off ]; then
+  [ -n "${BASH_SOURCE[0]:-}" ] || die 'Run --cn from a file alongside reality_cn.pl'
+  helper="$(dirname "${BASH_SOURCE[0]}")/reality_cn.pl"
+  [ -f "$helper" ] || die "$(msg '请将 reality_cn.pl 与检查脚本放在同一目录' 'Place reality_cn.pl next to the checker')"
+  if [ ${#DOMAINS[@]} -gt 0 ]; then
+    names=("${DOMAINS[@]}")
+  else
+    names=("${BUILTIN[@]}")
+  fi
+  format=table
+  [ "$JSON_OUT" = 0 ] || format=json
+  msg '查询 GreatFire 和 GFWList 公开记录，SNI 封锁仅可推测。' \
+      'Checking GreatFire and GFWList. SNI interference is an inference only.' >&2
+  evidence=$(perl "$helper" "$format" "$UI_LANG" "${names[@]}") || die "$(msg '无法运行大陆可达性检查' 'Cannot run China evidence check')"
+  if [ "$CN_MODE" = only ]; then
+    if [ "$JSON_OUT" = 1 ]; then
+      printf '{"mode":"cn","china":%s}\n' "$evidence"
+    else
+      printf '%s\n' "$evidence"
+    fi
+    exit 0
+  fi
+  if [ "$JSON_OUT" = 1 ]; then
+    CN_FIELD=$(printf ',\n  "china": %s' "$evidence")
+  else
+    CN_TABLE=$evidence
+  fi
+fi
 
 # 仅 --scan 或 --wide 可启用扫描。指定域名或显式跳过扫描始终优先，与参数顺序无关。
 if [ "$SCAN_REQUESTED" = 0 ] || [ "$NO_SCAN" = 1 ] || [ ${#DOMAINS[@]} -gt 0 ]; then
@@ -335,9 +377,10 @@ if [ ${#DOMAINS[@]} -gt 0 ]; then
   RES=$(printf '%s\n' "${DOMAINS[@]}" | xargs -P "$CHECK_JOBS" -I{} bash -c 'check_domain "$@"' _ {})
   if [ "$JSON_OUT" = 1 ]; then
     ITEMS=$(printf '%s\n' "$RES" | rank_rows | rows_to_json)
-    printf '{\n  "mode": "domains",\n  "node_ip": "%s",\n  "domains": %s\n}\n' "$NODE_IP" "$ITEMS"
+    printf '{\n  "mode": "domains",\n  "node_ip": "%s",\n  "domains": %s%s\n}\n' "$NODE_IP" "$ITEMS" "$CN_FIELD"
   else
     printf '%s\n' "$RES" | print_table "$(msg '域名' 'domains')"
+    [ -z "$CN_TABLE" ] || printf '\n%s\n' "$CN_TABLE"
   fi
   exit 0
 fi
@@ -401,14 +444,15 @@ if [ "$JSON_OUT" = 1 ]; then
   N_JSON=$(printf '%s\n' "$NEIGHBORS" | rank_rows | rows_to_json)
   B_JSON=$(printf '%s\n' "$BUILTIN_RES" | rank_rows | rows_to_json)
   SCAN_SKIP=$([ "$NO_SCAN" = 1 ] && echo "true" || echo "false")
-  printf '{\n  "mode": "auto",\n  "node_ip": "%s",\n  "scan_range": "%s",\n  "scan_skipped": %s,\n  "neighbors": %s,\n  "builtin": %s\n}\n' \
-    "$NODE_IP" "$RANGE" "$SCAN_SKIP" "$N_JSON" "$B_JSON"
+  printf '{\n  "mode": "auto",\n  "node_ip": "%s",\n  "scan_range": "%s",\n  "scan_skipped": %s,\n  "neighbors": %s,\n  "builtin": %s%s\n}\n' \
+    "$NODE_IP" "$RANGE" "$SCAN_SKIP" "$N_JSON" "$B_JSON" "$CN_FIELD"
   exit 0
 fi
 
 out ""
 out "$(msg '【内置候选清单】' '[Built-in Candidates]')"
 printf '%s\n' "$BUILTIN_RES" | print_table "$(msg '内置域名' 'built-in domains')"
+[ -z "$CN_TABLE" ] || printf '\n%s\n' "$CN_TABLE"
 
 out ""
 msg '耗时反映当前机器的网络状况。使用前请在节点上复测所选域名，并从客户端网络确认可达性。' \

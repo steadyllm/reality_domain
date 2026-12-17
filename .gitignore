@@ -33,6 +33,8 @@ id_ed25519*
 *.swp
 *~
 reality-monitor/
+.reality-cn-cache/
+state/
 results/
 __pycache__/
 .DS_Store

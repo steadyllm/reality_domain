@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 MONITOR = ROOT / "reality_target_monitor.sh"
 
 
-class MonitorTests(unittest.TestCase):
+class OfflineCase(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -25,6 +25,7 @@ class MonitorTests(unittest.TestCase):
             "OPENSSL": "openssl", "HTTP": "200|", "HTTP_RC": "0",
             "TG_REPLY": '{"ok":true}', "TG_RC": "0", "LC_ALL": "C.UTF-8",
             "CHECKER": str(ROOT / "reality_target_check.sh"),
+            "HELPER": str(ROOT / "reality_cn.pl"),
         }
         self.stub("id", "echo 0")
         self.stub("install", "touch installed")
@@ -57,15 +58,29 @@ case "$*" in
     cat <&3 > request.message
     printf '%s' "$TG_REPLY"
     exit "$TG_RC" ;;
+  *raw.githubusercontent.com/gfwlist/*) cat subscription ;;
+  *en.greatfire.org/api/verdict*) cat history.json ;;
+  *en.greatfire.org/api/test*) cat detail.json ;;
   *raw.githubusercontent.com*)
     [ "$3" = -o ] || exit 99
-    if [ "$DOWNLOAD" = ok ]; then
-        cp "$CHECKER" "$4"
+    if [ "$DOWNLOAD" = ok ] || [ "$DOWNLOAD" = helper ]; then
+        case "$2" in
+          */reality_cn.pl)
+            if [ "$DOWNLOAD" = helper ]; then
+                echo 'bad helper' > "$4"
+            else
+                cp "$HELPER" "$4"
+            fi ;;
+          *) cp "$CHECKER" "$4" ;;
+        esac
     else
         echo 'touch ran-unverified-code' > "$4"
         [ "$DOWNLOAD" != partial ] || exit 22
     fi ;;
   *'--http2'*)
+    case "$*" in
+      *time_connect*) echo '200|0.001|0.003|' ; exit 0 ;;
+    esac
     case "$*" in *' -I '*|*' -sI '*) exit 99 ;; esac
     printf '%s' "$HTTP"
     exit "$HTTP_RC" ;;
@@ -101,6 +116,8 @@ UI_LANG="en"
 """)
         self.conf.chmod(0o600)
 
+
+class MonitorTests(OfflineCase):
     def test_one_off_success_ignores_config_and_does_not_send(self):
         self.conf.write_text("invalid setting\n")
         out = self.invoke("--check", "https://www.example.org:443/path")
@@ -184,7 +201,7 @@ exec /bin/mv "$@"
     def test_documented_download(self):
         cmd = next(line for line in (ROOT / "README.md").read_text().splitlines()
                    if line.startswith("(f=$(mktemp)"))
-        for download, rc in [("partial", 22), ("corrupt", 1), ("ok", 0)]:
+        for download, rc in [("partial", 22), ("corrupt", 1), ("helper", 1), ("ok", 0)]:
             with self.subTest(download=download):
                 out = self.execute(["bash", "-c", cmd], rc, {"DOWNLOAD": download})
                 self.assertFalse((self.work / "ran-unverified-code").exists())
