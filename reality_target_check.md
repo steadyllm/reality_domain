@@ -40,16 +40,7 @@ OPENSSL="$(brew --prefix openssl@3)/bin/openssl" bash reality_target_check.sh ww
 
 ### 一键运行
 
-以下命令会直接执行 GitHub 上的[主脚本](./reality_target_check.sh)。建议先审阅脚本，如需固定版本，可将 URL 中的 `main` 替换为已审阅的完整提交 SHA。
-
-```bash
-# 默认只检查内置清单
-curl -fsSL https://raw.githubusercontent.com/steadyllm/reality_domain/main/reality_target_check.sh | bash -s -- --builtin-only
-
-# 用 bash -s -- 传入参数
-curl -fsSL https://raw.githubusercontent.com/steadyllm/reality_domain/main/reality_target_check.sh | bash -s -- --builtin-only --jobs 2 --json
-curl -fsSL https://raw.githubusercontent.com/steadyllm/reality_domain/main/reality_target_check.sh | bash -s -- www.example.org www.example.net
-```
+复制 [README 中的一键运行命令](./README.md#一键运行--run-from-a-url)。该命令固定到具体提交，下载成功并通过 SHA-256 校验后才执行。默认只检查内置清单。要限制并发并输出 JSON，将末尾的 `--builtin-only` 换为 `--builtin-only --jobs 2 --json`。只检查指定域名时换为 `www.example.org www.example.net`。
 
 ### 运行本地文件
 

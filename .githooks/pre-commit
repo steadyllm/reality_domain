@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Check the entire Git index, including files added with git add -f.
+# Report only paths. Never print the matching line or credential.
+set -u
+set -o pipefail
+export LC_ALL=C
+
+if git ls-files --cached -z | git check-ignore --no-index -z --stdin >/dev/null; then
+  echo 'Blocked: an ignored file is staged or tracked. Check the index for local files.' >&2
+  exit 1
+elif [ "$?" -ne 1 ]; then
+  echo 'Failed to check staged paths.' >&2
+  exit 1
+fi
+
+if git grep --cached -IlE -i \
+  -e '-----BEGIN ([A-Z0-9 ]+ )?PRIVATE KEY( BLOCK)?-----' \
+  -e '(gh[pousr]_|github_pat_|glpat-|xox[baprs]-|sk-(proj-)?|AKIA|ASIA|AIza)[A-Za-z0-9_-]{16,}' \
+  -e '[0-9]{5,15}:[A-Za-z0-9_-]{25,}' \
+  -e "(TG_TOKEN|TG_CHAT|private[_-]?key|api[_-]?key|password|client[_-]?secret)[\"']?[[:space:]]*[:=][[:space:]]*[\"']?[-+A-Za-z0-9_/@]{8,}" \
+  -e 'https?://[^/[:space:]@:]+:[^/[:space:]@]+@' -- >&2; then
+  echo 'Blocked: possible credentials in the staged files above. Remove them before committing.' >&2
+  exit 1
+elif [ "$?" -ne 1 ]; then
+  echo 'Failed to scan staged content.' >&2
+  exit 1
+fi

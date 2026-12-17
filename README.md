@@ -21,15 +21,13 @@ Check REALITY targets, measure connection times, and monitor selected domains wi
 
 ### 一键运行 / Run from a URL
 
-在服务器上运行以下命令即可下载并执行 [主脚本](./reality_target_check.sh)。两种用法均跳过网段扫描和公网 IP 查询。命令使用 `main` 分支的最新版本，如需固定版本，可将 URL 中的 `main` 替换为已审阅的完整提交 SHA。
+在 Linux 服务器上复制下方命令即可检查内置域名。命令固定到已审阅的[主脚本版本](https://github.com/steadyllm/reality_domain/blob/e151d868f298d8bde2c92af7f77fcf2d7c3dbb81/reality_target_check.sh)，下载成功且 `sha256sum` 校验通过后才运行，退出时清理临时文件。无需 root。
 
 ```bash
-# 管道运行默认只检查内置域名 / Piped input defaults to built-ins
-curl -fsSL https://raw.githubusercontent.com/steadyllm/reality_domain/main/reality_target_check.sh | bash -s -- --builtin-only
-
-# 只检查指定域名 / Check a specific domain
-curl -fsSL https://raw.githubusercontent.com/steadyllm/reality_domain/main/reality_target_check.sh | bash -s -- --json www.example.org
+(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; curl -qfsS https://raw.githubusercontent.com/steadyllm/reality_domain/e151d868f298d8bde2c92af7f77fcf2d7c3dbb81/reality_target_check.sh -o "$f" && printf '%s  %s\n' dd8930bf5c3280599ff8da21f4b969cd70be11798604c679e19622559f91a38d "$f" | sha256sum -c - >&2 && bash "$f" --builtin-only)
 ```
+
+只检查指定域名并输出 JSON 时，将末尾的 `--builtin-only` 换为 `--json www.example.org`。升级主脚本时需同时更新提交 SHA 和文件校验值。
 
 ### 从本地文件运行 / Run a local copy
 
@@ -61,18 +59,28 @@ bash reality_target_check.sh --help
 [巡检脚本](./reality_target_monitor.sh)独立运行。先用自己的域名替换示例域名。安装定时任务需要 root 和 cron。
 
 ```bash
-# 单次检查，无需 root / One-off check
+# 单次检查，无需 root，不读取配置、不推送 / One-off check
 bash reality_target_monitor.sh --check www.example.org
 
 # 安装每日 09:00 巡检 / Install the daily cron job
 sudo bash reality_target_monitor.sh --install www.example.org
 
-# 设置 /etc/reality-monitor.conf 中的 TG_TOKEN 与 TG_CHAT 后测试推送
+# 在服务器上设置 /etc/reality-monitor.conf 中的 TG_TOKEN 与 TG_CHAT 后测试推送
 sudo bash reality_target_monitor.sh --test
 
 # 卸载定时任务 / Remove the cron job
 sudo bash reality_target_monitor.sh --uninstall
 ```
+
+配置文件仅支持 `TARGETS`、`NODE_NAME`、`TG_TOKEN`、`TG_CHAT`、`WARN_DAYS` 和 `UI_LANG`。每行一个 `KEY="值"`，不执行 Shell 表达式。请保持权限为 `600`，真实凭据只保存在服务器上。Telegram 推送需要 Perl 的 `JSON::PP` 模块。
+
+首页检查使用 GET，接受 2xx 和有效的同站 3xx。检查成功返回 `0`，目标异常或配置错误返回 `1`，通知发送失败返回 `2`。不配置 Telegram 时只记日志，`--test` 则要求两个 Telegram 字段都已配置。
+
+## 开发与检查
+
+在仓库根目录运行 `python3 -B -m unittest discover -s tests -v`。测试通过临时目录模拟网络、Telegram 和 cron，不需要真实密钥或 root 权限。
+
+提交前运行 `.githooks/pre-commit` 检查 Git 暂存区。要在当前仓库自动运行，可在确认没有其他自定义钩子后执行 `git config --local core.hooksPath .githooks`。检查会拦截被忽略的文件和部分常见凭据格式，仍需人工核对提交内容。
 
 ## License
 

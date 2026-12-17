@@ -1,0 +1,38 @@
+# Local configuration, including temporary copies created during updates
+.env
+.env.*
+!.env.example
+*.conf
+*.conf.*
+!*.conf.example
+*.local
+.netrc
+.curlrc
+secrets/
+credentials/
+credentials.json
+secrets.json
+
+# Key material
+*.key
+*.pem
+*.p12
+*.pfx
+*.jks
+*.keystore
+id_rsa*
+id_ed25519*
+
+# Local monitor state and output
+*.log
+*.log.*
+*.ip
+*.pid
+*.tmp
+*.bak
+*.swp
+*~
+reality-monitor/
+results/
+__pycache__/
+.DS_Store

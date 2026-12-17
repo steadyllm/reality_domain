@@ -6,7 +6,7 @@
 #   1. 域名能否解析、节点能否连上 443（连不上 = 客户端无法连接该节点）
 #   2. 是否仍支持 TLS 1.3 + X25519 + H2，证书链与主机名是否有效
 #   3. 证书剩余有效期（默认少于 14 天告警）
-#   4. 首页是否开始跳转到其他主域名（防域名易主/停放/维护页跳转）
+#   4. 首页 GET 是否成功，首跳是否留在同站
 #   5. 域名解析 IP 是否发生变化（变化可能失去「同网段」伪装优势）
 #
 # 用法 / Usage:
@@ -16,8 +16,12 @@
 #   bash reality_target_monitor.sh --test                        巡检一次并发送测试消息，确认 Telegram 可达
 #   bash reality_target_monitor.sh --uninstall                   移除定时任务
 #   bash reality_target_monitor.sh --en [...]                    英文输出 / English mode
+# Avoid tracing or exporting secrets loaded later, even under bash -x / -a.
+set +x +a
 set -u
-export LC_NUMERIC=C
+umask 077
+export LC_ALL=C
+unset TG_TOKEN TG_CHAT
 
 CONF=${REALITY_MONITOR_CONF:-/etc/reality-monitor.conf}
 STATE_DIR=${REALITY_MONITOR_STATE:-/var/lib/reality-monitor}
@@ -34,6 +38,24 @@ CLI_LANG=""
 ACTION="run"
 ARGS=()
 
+msg() { if [ "$UI_LANG" = "en" ]; then printf '%s\n' "$2"; else printf '%s\n' "$1"; fi; }
+die() { printf '%s\n' "$*" >&2; exit 1; }
+
+valid_domain() {
+  local label='[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?'
+  local pattern="^${label}(\.${label})*$"
+  [[ ${#1} -le 253 && "$1" =~ $pattern ]]
+}
+
+parse_domain() {
+  local pattern='^(https?://)?([A-Za-z0-9.-]+)(:[0-9]{1,5})?([/?#][^[:space:]]*)?$'
+  local domain
+  [[ "$1" =~ $pattern ]] || return 1
+  domain=${BASH_REMATCH[2]%.}
+  valid_domain "$domain" || return 1
+  printf '%s\n' "$domain"
+}
+
 while [ $# -gt 0 ]; do
   case "$1" in
     --en) CLI_LANG="en" ;;
@@ -46,18 +68,54 @@ while [ $# -gt 0 ]; do
     -*)
       printf 'Unknown option / 未知参数: %s\n' "$1" >&2; exit 1 ;;
     *)
-      clean_d=${1#https://}; clean_d=${clean_d#http://}; clean_d=${clean_d%%/*}; clean_d=${clean_d%%:*}
-      [ -n "$clean_d" ] && ARGS+=("$clean_d") ;;
+      clean_d=$(parse_domain "$1") || die "$(msg '无效的域名' 'Invalid domain')"
+      ARGS+=("$clean_d") ;;
   esac
   shift
 done
 
-# shellcheck disable=SC1090
-[ -f "$CONF" ] && . "$CONF"
-[ -n "$CLI_LANG" ] && UI_LANG="$CLI_LANG"
+# Read the legacy KEY="value" format as data. Never source or eval a config.
+load_config() {
+  local line key value
+  local skip='^[[:space:]]*(#.*)?$'
+  local entry='^[[:space:]]*([A-Z_]+)[[:space:]]*=[[:space:]]*(.*)$'
+  local quoted='^"([^"]*)"[[:space:]]*(#.*)?$'
+  local single="^'([^']*)'[[:space:]]*(#.*)?$"
+  local bare='^([^[:space:]]*)[[:space:]]*(#.*)?$'
+  [ ! -L "$CONF" ] || return 1
+  [ -e "$CONF" ] || return 0
+  [ -f "$CONF" ] && [ -r "$CONF" ] || return 1
+  while IFS= read -r line || [ -n "$line" ]; do
+    [[ "$line" =~ $skip ]] && continue
+    [[ "$line" =~ $entry ]] || return 1
+    key=${BASH_REMATCH[1]}
+    value=${BASH_REMATCH[2]}
+    if [[ "$value" =~ $quoted || "$value" =~ $single || "$value" =~ $bare ]]; then
+      value=${BASH_REMATCH[1]}
+    else
+      return 1
+    fi
+    case "$key" in
+      TARGETS) TARGETS=$value ;;
+      NODE_NAME) NODE_NAME=$value ;;
+      TG_TOKEN) TG_TOKEN=$value ;;
+      TG_CHAT) TG_CHAT=$value ;;
+      WARN_DAYS) WARN_DAYS=$value ;;
+      UI_LANG) UI_LANG=$value ;;
+      *) return 1 ;;
+    esac
+  done < "$CONF"
+  [[ -z "$TG_TOKEN" || "$TG_TOKEN" =~ ^[0-9]+:[A-Za-z0-9_-]+$ ]] || return 1
+  [[ -z "$TG_CHAT" || "$TG_CHAT" =~ ^(-?[0-9]+|@[A-Za-z0-9_]+)$ ]] || return 1
+  [[ "$WARN_DAYS" =~ ^[0-9]{1,6}$ ]] || return 1
+  [[ "$UI_LANG" = zh || "$UI_LANG" = en ]]
+}
 
-msg() { if [ "$UI_LANG" = "en" ]; then printf '%s\n' "$2"; else printf '%s\n' "$1"; fi; }
-die() { printf '%s\n' "$*" >&2; exit 1; }
+case "$ACTION" in
+  help|check|uninstall) ;;
+  *) load_config || die "$(msg '配置文件无效或无法读取' 'Invalid or unreadable configuration')" ;;
+esac
+[ -n "$CLI_LANG" ] && UI_LANG="$CLI_LANG"
 
 show_help() {
   if [ "$UI_LANG" = "en" ]; then
@@ -98,6 +156,8 @@ EOF
 }
 
 [ "$ACTION" = "help" ] && { show_help; exit 0; }
+[[ "$TO" =~ ^[1-9][0-9]*$ ]] || die "$(msg 'TIMEOUT 必须为正整数' 'TIMEOUT must be a positive integer')"
+[[ "$UI_LANG" = zh || "$UI_LANG" = en ]] || die 'Invalid UI_LANG'
 
 setup_openssl() {
   local ver cand
@@ -110,11 +170,11 @@ setup_openssl() {
         done ;;
     esac
   fi
-  command -v "$O" >/dev/null 2>&1 || die "$(msg "缺少 $O，请先安装 openssl" "Missing $O; please install OpenSSL 1.1.1+")"
+  command -v "$O" >/dev/null 2>&1 || die "$(msg "缺少 ${O}，请先安装 openssl" "Missing $O; please install OpenSSL 1.1.1+")"
   ver=$("$O" version 2>/dev/null || true)
   case "$ver" in
-    LibreSSL*) die "$(msg "检测到 $ver，请安装 OpenSSL 1.1.1+（macOS 可用 brew install openssl）" "Detected $ver; please install OpenSSL 1.1.1+ (e.g. brew install openssl)")" ;;
-    "OpenSSL 0."*|"OpenSSL 1.0."*) die "$(msg "OpenSSL 版本过旧（$ver），需 1.1.1+" "OpenSSL too old ($ver); 1.1.1+ required")" ;;
+    "OpenSSL 1.1.1"*|"OpenSSL "[3-9].*) ;;
+    *) die "$(msg "需要 OpenSSL 1.1.1+（当前 ${ver}）" "OpenSSL 1.1.1+ required ($ver)")" ;;
   esac
   if [ -z "$CA_FILE" ]; then
     for cand in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt /etc/ssl/ca-bundle.pem /etc/ssl/cert.pem; do
@@ -124,11 +184,15 @@ setup_openssl() {
 }
 
 for c in perl curl; do
-  command -v "$c" >/dev/null 2>&1 || die "$(msg "缺少 $c，请先安装" "Missing required command: $c")"
+  command -v "$c" >/dev/null 2>&1 || die "$(msg "缺少 ${c}，请先安装" "Missing required command: $c")"
 done
 setup_openssl
+CURL_TLS=--tlsv1.3
+if [[ "$OSTYPE" == darwin* ]] && curl -q -V | head -1 | grep -Eq ' LibreSSL/| SecureTransport'; then
+  CURL_TLS=--tlsv1.2
+fi
 
-tmo() { if command -v timeout >/dev/null 2>&1; then timeout "$TO" "$@"; else perl -e "alarm $TO; exec @ARGV" "$@"; fi; }
+tmo() { if command -v timeout >/dev/null 2>&1; then timeout "$TO" "$@"; else perl -e 'alarm shift; exec @ARGV' "$TO" "$@"; fi; }
 log() {
   local line
   line="$(date '+%F %T') $*"
@@ -160,32 +224,82 @@ cert_days_left() {
       print int((timegm($5,$4,$3,$2,$m{$1},$6-1900) - time()) / 86400);
     }' "$1" 2>/dev/null || true
 }
+send_telegram() {
+  local text="[$NODE_NAME] $1" response
+  # Only validated token/chat fields enter curl's config. The message is separate
+  # data, never a config directive. Nothing sensitive is passed in argv.
+  response=$(curl -q -fsS -m 15 --config - --data-urlencode 'text@/dev/fd/3' 3<<<"$text" 2>/dev/null <<EOF
+url = "https://api.telegram.org/bot${TG_TOKEN}/sendMessage"
+data-urlencode = "chat_id=${TG_CHAT}"
+EOF
+  ) || return 1
+  printf '%s' "$response" | perl -MJSON::PP -0777 -e '
+    my $reply = decode_json(scalar <STDIN>);
+    exit(ref($reply) eq "HASH" && JSON::PP::is_bool($reply->{ok}) && $reply->{ok} ? 0 : 1);
+  ' 2>/dev/null
+}
+
 notify() {
-  local text="[$NODE_NAME] $1"
   log "$(msg '告警：' 'ALERT: ')$1"
-  if [ "$ACTION" != "check" ] && [ -n "$TG_TOKEN" ] && [ -n "$TG_CHAT" ]; then
-    curl -fsS -m 15 "https://api.telegram.org/bot${TG_TOKEN}/sendMessage" \
-      --data-urlencode "chat_id=${TG_CHAT}" --data-urlencode "text=${text}" >/dev/null 2>&1 \
-      || log "$(msg 'Telegram 发送失败' 'Failed to send Telegram alert')"
+  [ "$ACTION" != check ] || return 0
+  if [ -z "$TG_TOKEN" ] && [ -z "$TG_CHAT" ] && [ "$ACTION" != test ]; then
+    return 0
+  fi
+  if [ -z "$TG_TOKEN" ] || [ -z "$TG_CHAT" ] || ! send_telegram "$1"; then
+    log "$(msg 'Telegram 发送失败，请检查配置及网络' 'Telegram delivery failed; check configuration and network')"
+    return 2
   fi
 }
 
+# Check the actual GET response, including sites where HEAD returns a different
+# status. A capped body is fine once the response headers have been received.
+check_homepage() {
+  local d=$1 ip=$2 meta code url host rc=0
+  local redirect='^https?://([a-z0-9.-]+)(:[0-9]+)?([/?#].*)?$'
+  meta=$(curl -q -sS -A "$UA" -o /dev/null -m "$TO" --http2 "$CURL_TLS" \
+    --noproxy '*' --resolve "$d:443:$ip" --max-filesize 65536 \
+    -w '%{http_code}|%{redirect_url}' "https://$d/" 2>&1) || rc=$?
+  if [ "$rc" != 0 ] && [ "$rc" != 63 ] && \
+      ! { [ "$rc" = 56 ] && [[ "$meta" == *"Maximum file size exceeded"* ]]; }; then
+    msg '首页请求失败' 'Homepage request failed'
+    return 1
+  fi
+  IFS='|' read -r code url <<<"${meta##*$'\n'}"
+  case "$code" in
+    2[0-9][0-9]) return 0 ;;
+    3[0-9][0-9])
+      url=$(printf '%s' "$url" | tr '[:upper:]' '[:lower:]')
+      if [[ "$url" =~ $redirect ]]; then
+        host=${BASH_REMATCH[1]}
+        if valid_domain "${host%.}"; then
+          is_same_site "$(printf '%s' "$d" | tr '[:upper:]' '[:lower:]')" "$host" && return 0
+          msg "首页跳转到其他域名 ${host}" "Homepage redirects to external domain ${host}"
+          return 1
+        fi
+      fi
+      msg '首页跳转地址无效' 'Invalid homepage redirect' ;;
+    [0-9][0-9][0-9]) msg "首页返回 HTTP ${code}" "Homepage returned HTTP ${code}" ;;
+    *) msg '未收到有效 HTTP 响应' 'Invalid HTTP response' ;;
+  esac
+  return 1
+}
+
 check_one() {
-  local d=$1 track_state=${2:-1} ip res end_s days meta code rurl rurl_g host d_lc last
+  local d=$1 track_state=${2:-1} ip res end_s days="" homepage_issue last
   local problems=()
   ip=$(resolve4 "$d")
   if [ -z "$ip" ]; then
-    msg "$d：域名解析失败，客户端可能无法连接该节点，请立即更换伪装目标" \
+    msg "${d}：域名解析失败，客户端可能无法连接该节点，请立即更换伪装目标" \
         "$d: DNS resolution failed; clients may fail to connect — replace target immediately"
-    return
+    return 1
   fi
 
   # 先不强制 -tls1_3，以便区分「完全连不上 443」与「协议降级」；再用 -groups X25519 单独验证密钥交换
   res=$(echo | tmo "$O" s_client ${CA_FILE:+-CAfile "$CA_FILE"} -connect "$ip:443" -servername "$d" -alpn h2 -verify_hostname "$d" 2>&1 | tr -d '\000') || true
   if ! echo "$res" | grep -qE "BEGIN CERTIFICATE|Server certificate"; then
-    msg "$d（$ip）：节点无法连接该网站 443 端口，请立即更换伪装目标" \
+    msg "${d}（${ip}）：节点无法连接该网站 443 端口，请立即更换伪装目标" \
         "$d ($ip): Cannot connect to port 443 from node — replace target immediately"
-    return
+    return 1
   fi
   echo "$res" | grep -q "TLSv1.3" || problems+=("$(msg '不再支持 TLS 1.3' 'TLS 1.3 no longer supported')")
   if ! echo | tmo "$O" s_client ${CA_FILE:+-CAfile "$CA_FILE"} -connect "$ip:443" -servername "$d" -tls1_3 -groups X25519 -alpn h2 2>&1 | tr -d '\000' | grep -qi "X25519"; then
@@ -202,28 +316,13 @@ check_one() {
     fi
   fi
 
-  meta=$(curl -A "$UA" -sI -o /dev/null -m "$TO" --http2 --tlsv1.3 --resolve "$d:443:$ip" \
-    -w '%{http_code}|%{redirect_url}' "https://$d/" 2>/dev/null || true)
-  IFS='|' read -r code rurl <<<"$meta"
-  case "${code:-}" in
-    403|405|501|000|"")
-      rurl_g=$(curl -A "$UA" -s -o /dev/null -r 0-0 --max-filesize 65536 -m "$TO" --http2 --tlsv1.3 --resolve "$d:443:$ip" \
-        -w '%{redirect_url}' "https://$d/" 2>/dev/null || true)
-      [ -n "${rurl_g:-}" ] && rurl=$rurl_g ;;
-  esac
-  if [ -n "${rurl:-}" ]; then
-    host=$(printf '%s' "$rurl" | tr '[:upper:]' '[:lower:]' | sed -nE 's#^https?://([^/:?]+).*#\1#p')
-    d_lc=$(printf '%s' "$d" | tr '[:upper:]' '[:lower:]')
-    if [ -n "$host" ] && ! is_same_site "$d_lc" "$host"; then
-      problems+=("$(msg "首页跳转到其他域名 ${host}" "Homepage redirects to external domain ${host}")")
-    fi
-  fi
+  homepage_issue=$(check_homepage "$d" "$ip") || problems+=("$homepage_issue")
 
   if [ "$track_state" = 1 ]; then
     mkdir -p "$STATE_DIR" 2>/dev/null || true
     last=$(cat "$STATE_DIR/$d.ip" 2>/dev/null || true)
     if [ -n "$last" ] && [ "$last" != "$ip" ]; then
-      problems+=("$(msg "解析 IP 变化：$last -> $ip（若原为同网段，请确认是否仍同网段）" "Resolved IP changed: $last -> $ip (verify same-subnet status)")")
+      problems+=("$(msg "解析 IP 变化：$last -> ${ip}（若原为同网段，请确认是否仍同网段）" "Resolved IP changed: $last -> $ip (verify same-subnet status)")")
     fi
     printf '%s\n' "$ip" > "$STATE_DIR/$d.ip" 2>/dev/null || true
   fi
@@ -233,27 +332,89 @@ check_one() {
     sep=$(msg '；' '; ')
     joined=$(printf "%s${sep}" "${problems[@]}")
     joined=${joined%"$sep"}
-    msg "$d（$ip）：$joined" "$d ($ip): $joined"
+    msg "${d}（${ip}）：$joined" "$d ($ip): $joined"
+    return 1
   elif [ "$track_state" = 0 ]; then
-    log "$(msg "正常：$d（$ip），证书剩余 ${days:-?} 天" "OK: $d ($ip), cert ${days:-?} days remaining")"
+    msg "正常：${d}（${ip}），证书剩余 ${days:-?} 天" "OK: $d ($ip), cert ${days:-?} days remaining"
   fi
+  return 0
 }
 
 run_check() {
   local list=${1:-$TARGETS} track=${2:-1}
   [ -n "$list" ] || die "$(msg '未配置伪装目标：请先运行 --install 域名（或用 --check 域名 临时检查）' 'No targets configured: run --install <domain> first (or --check <domain>)')"
   local d item all=""
-  for d in $list; do
-    item=$(check_one "$d" "$track")
-    if [ -n "$item" ]; then all="${all}${item}"$'\n'; fi
+  local domains=()
+  read -r -a domains <<<"$list"
+  [ "${#domains[@]}" -gt 0 ] || die "$(msg '未配置伪装目标' 'No targets configured')"
+  for d in "${domains[@]}"; do
+    valid_domain "$d" || die "$(msg '配置中有无效的域名' 'Invalid domain in configuration')"
+  done
+  for d in "${domains[@]}"; do
+    if item=$(check_one "$d" "$track"); then
+      [ -z "$item" ] || log "$item"
+    else
+      all="${all}${item:-$d}"$'\n'
+    fi
   done
   if [ -n "$all" ]; then
-    notify "$(msg '伪装目标异常：' 'REALITY target issue(s):')"$'\n'"${all%$'\n'}"
+    notify "$(msg '伪装目标异常：' 'REALITY target issue(s):')"$'\n'"${all%$'\n'}" || return 2
     return 1
   else
     log "$(msg "全部正常：$list" "All targets healthy: $list")"
     return 0
   fi
+}
+
+save_config() (
+  local tmp_conf
+  tmp_conf=$(mktemp "${CONF}.tmp.XXXXXX") || exit 1
+  trap 'rm -f -- "$tmp_conf"' EXIT
+  trap 'exit 1' HUP INT TERM
+  chmod 600 "$tmp_conf" || exit 1
+  if [ ! -f "$CONF" ]; then
+    cat > "$tmp_conf" <<EOF
+# REALITY 伪装目标监控配置 / REALITY Target Monitor Config
+TARGETS="$TARGETS"
+NODE_NAME="$NODE_NAME"
+# Telegram 提醒（可选）：找 @BotFather 创建机器人获取 token；找 @userinfobot 查询 chat_id
+TG_TOKEN=""
+TG_CHAT=""
+WARN_DAYS=14
+UI_LANG="$UI_LANG"
+EOF
+  else
+    awk -v t="$TARGETS" -v l="$UI_LANG" '
+      /^[[:space:]]*TARGETS[[:space:]]*=/ { print "TARGETS=\"" t "\""; st=1; next }
+      /^[[:space:]]*UI_LANG[[:space:]]*=/ { print "UI_LANG=\"" l "\""; sl=1; next }
+      { print }
+      END {
+        if (!st) print "TARGETS=\"" t "\""
+        if (!sl) print "UI_LANG=\"" l "\""
+      }' "$CONF" > "$tmp_conf"
+  fi || exit 1
+  mv -f "$tmp_conf" "$CONF"
+)
+
+update_cron() {
+  local current line
+  local job='0 9 * * * /usr/local/bin/reality-target-monitor >/dev/null 2>&1'
+  if ! current=$(crontab -l 2>&1); then
+    case "$current" in
+      *"no crontab for "*) current="" ;;
+      *) return 1 ;;
+    esac
+  fi
+  {
+    if [ -n "$current" ]; then
+      while IFS= read -r line; do
+        [ "$line" = "$job" ] || printf '%s\n' "$line"
+      done <<<"$current"
+    fi
+    if [ "$ACTION" = install ]; then
+      printf '%s\n' "$job"
+    fi
+  } | crontab -
 }
 
 case "$ACTION" in
@@ -264,51 +425,31 @@ case "$ACTION" in
   install)
     [ ${#ARGS[@]} -gt 0 ] || die "$(msg '用法：--install 域名1 [域名2 ...]' 'Usage: --install domain1 [domain2 ...]')"
     [ "$(id -u)" = 0 ] || die "$(msg '安装定时任务需要 root 权限（临时测试请用 --check）' 'Root privileges required for --install (use --check for non-root testing)')"
-    NEW_TARGETS="${ARGS[*]}"
-    if [ ! -f "$CONF" ]; then
-      cat > "$CONF" <<EOF
-# REALITY 伪装目标监控配置 / REALITY Target Monitor Config
-TARGETS="$NEW_TARGETS"
-NODE_NAME="$(hostname)"
-# Telegram 提醒（可选）：找 @BotFather 创建机器人获取 token；找 @userinfobot 查询 chat_id
-TG_TOKEN=""
-TG_CHAT=""
-WARN_DAYS=14
-UI_LANG="$UI_LANG"
-EOF
-      chmod 600 "$CONF"
-    else
-      tmp_conf="${CONF}.tmp.$$"
-      awk -v t="$NEW_TARGETS" -v l="$UI_LANG" '
-        BEGIN { st=0; sl=0 }
-        /^TARGETS=/ { print "TARGETS=\"" t "\""; st=1; next }
-        /^UI_LANG=/ { print "UI_LANG=\"" l "\""; sl=1; next }
-        { print }
-        END {
-          if (!st) print "TARGETS=\"" t "\""
-          if (!sl) print "UI_LANG=\"" l "\""
-        }' "$CONF" > "$tmp_conf" && mv "$tmp_conf" "$CONF" && chmod 600 "$CONF"
-    fi
-    TARGETS="$NEW_TARGETS"
-    install -m 755 "$SELF" /usr/local/bin/reality-target-monitor
-    ( crontab -l 2>/dev/null | grep -v '/usr/local/bin/reality-target-monitor' || true
-      echo "0 9 * * * /usr/local/bin/reality-target-monitor >/dev/null 2>&1" ) | crontab -
+    TARGETS="${ARGS[*]}"
+    save_config || die "$(msg '无法安全写入配置文件' 'Could not save configuration securely')"
+    install -m 755 "$SELF" /usr/local/bin/reality-target-monitor || die "$(msg '安装脚本失败' 'Script installation failed')"
+    update_cron || die "$(msg '安装定时任务失败' 'Cron installation failed')"
     msg "已安装：每天 09:00 自动检查 $TARGETS" "Installed: checking $TARGETS daily at 09:00"
-    msg "配置文件：$CONF（填入 TG_TOKEN 和 TG_CHAT 即可启用 Telegram 告警）" "Config: $CONF (set TG_TOKEN and TG_CHAT to enable Telegram alerts)"
+    msg "配置文件：${CONF}（填入 TG_TOKEN 和 TG_CHAT 即可启用 Telegram 告警）" "Config: $CONF (set TG_TOKEN and TG_CHAT to enable Telegram alerts)"
     msg "日志文件：$LOG" "Log file: $LOG"
     msg "立即执行首次检查：" "Running initial check now:"
-    run_check "$TARGETS" 1 || true
+    run_check "$TARGETS" 1
     ;;
   uninstall)
     [ "$(id -u)" = 0 ] || die "$(msg '删除定时任务需要 root 权限' 'Root privileges required for --uninstall')"
-    ( crontab -l 2>/dev/null | grep -v '/usr/local/bin/reality-target-monitor' || true ) | crontab -
+    update_cron || die "$(msg '删除定时任务失败' 'Cron removal failed')"
     msg "已删除定时任务（配置文件 $CONF 与日志已保留，可按需手动删除）" \
         "Removed cron job (config $CONF and logs kept; delete manually if unneeded)"
     ;;
   test)
-    run_check "$TARGETS" 1 || true
-    notify "$(msg "测试消息：收到此条通知说明 Telegram 配置正常。当前监控：$TARGETS" \
-                  "Test alert: Telegram integration works. Monitoring: $TARGETS")"
+    if [ -z "$TG_TOKEN" ] || [ -z "$TG_CHAT" ]; then
+      msg '请先配置 TG_TOKEN 和 TG_CHAT' 'Configure TG_TOKEN and TG_CHAT first' >&2
+      exit 2
+    fi
+    status=0
+    run_check "$TARGETS" 1 || status=$?
+    notify "$(msg "测试消息。当前监控：$TARGETS" "Test alert. Monitoring: $TARGETS")" || exit 2
+    exit "$status"
     ;;
   run)
     if [ ${#ARGS[@]} -gt 0 ]; then
