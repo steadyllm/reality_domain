@@ -40,7 +40,13 @@ OPENSSL="$(brew --prefix openssl@3)/bin/openssl" bash reality_target_check.sh ww
 
 ### 一键运行
 
-复制 [README 中的一键运行命令](./README.md#一键运行--run-from-a-url)。该命令固定到具体提交，下载成功并通过 SHA-256 校验后才执行。默认只检查内置清单。要限制并发并输出 JSON，将末尾的 `--builtin-only` 换为 `--builtin-only --jobs 2 --json`。只检查指定域名时换为 `www.example.org www.example.net`。
+无需 Git 或 root。下方命令从 GitHub 的 `main` 分支执行 [run.sh](./run.sh)，校验两个配套文件后，默认带 `--cn` 检查内置清单，向 GreatFire 查询公开记录并在本地匹配 GFWList。
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/steadyllm/reality_domain/main/run.sh | bash
+```
+
+可将末尾的 `bash` 换为 `bash -s -- --jobs 2 --json` 来限制并发并输出 JSON。只检查指定域名时换为 `bash -s -- www.example.org www.example.net`。如需关闭第三方查询，请直接运行本地主脚本或使用 [README 中的固定版本命令](./README.md#一键运行--run-from-a-url)。
 
 ### 运行本地文件
 

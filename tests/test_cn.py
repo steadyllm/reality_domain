@@ -5,7 +5,7 @@ import hashlib
 import json
 import subprocess
 
-from test_monitor import OfflineCase
+from test_monitor import OfflineCase, ROOT
 
 
 class ChinaTests(OfflineCase):
@@ -47,6 +47,42 @@ class ChinaTests(OfflineCase):
 
     def evidence(self, **env):
         return self.query("www.example.org", **env)["china"][0]
+
+    def test_piped_runner(self):
+        self.stub("git", "touch used-git; exit 99")
+        base = "https://raw.githubusercontent.com/steadyllm/reality_domain/main"
+        cmd = f"curl -fsSL {base}/run.sh | bash"
+        self.assertIn(cmd, (ROOT / "README.md").read_text().splitlines())
+        out = self.execute(["bash", "-o", "pipefail", "-c", cmd], 0, {"DOWNLOAD": "ok"})
+        self.assertIn("已跳过网段扫描", out)
+        self.assertIn("GFWList=", out)
+        calls = (self.work / "curl.args").read_text()
+        self.assertIn(f"{base}/reality_target_check.sh", calls)
+        self.assertIn(f"{base}/reality_cn.pl", calls)
+        self.assertIn("en.greatfire.org/api/verdict", calls)
+        self.assertFalse((self.work / "used-git").exists())
+        self.assertFalse(list(self.work.glob("tmp.*")))
+
+        args = cmd + " -s -- --cn-only --json www.example.org"
+        result = subprocess.run(["bash", "-o", "pipefail", "-c", args], cwd=self.work,
+                                env={**self.env, "DOWNLOAD": "ok"}, capture_output=True,
+                                text=True, timeout=15, check=True)
+        report = json.loads(result.stdout)
+        self.assertEqual(report["mode"], "cn")
+        self.assertEqual([r["domain"] for r in report["china"]], ["www.example.org"])
+        self.assertFalse(list(self.work.glob("tmp.*")))
+
+    def test_runner_fails_closed_and_cleans_up(self):
+        for download, rc in [("partial", 22), ("corrupt", 1), ("helper", 1), ("ok", 1)]:
+            with self.subTest(download=download):
+                out = self.execute(["bash", self.env["RUNNER"], "--invalid"], rc,
+                                   {"DOWNLOAD": download})
+                if download in ("corrupt", "helper"):
+                    self.assertIn("SHA-256 mismatch", out)
+                if download == "ok":
+                    self.assertIn("--invalid", out)
+                self.assertFalse((self.work / "ran-unverified-code").exists())
+                self.assertFalse(list(self.work.glob("tmp.*")))
 
     def test_dns_poison_takes_precedence_over_tls_failures(self):
         self.fixture(dns=5)

@@ -26,6 +26,7 @@ class OfflineCase(unittest.TestCase):
             "TG_REPLY": '{"ok":true}', "TG_RC": "0", "LC_ALL": "C.UTF-8",
             "CHECKER": str(ROOT / "reality_target_check.sh"),
             "HELPER": str(ROOT / "reality_cn.pl"),
+            "RUNNER": str(ROOT / "run.sh"),
         }
         self.stub("id", "echo 0")
         self.stub("install", "touch installed")
@@ -59,6 +60,7 @@ case "$*" in
     printf '%s' "$TG_REPLY"
     exit "$TG_RC" ;;
   *raw.githubusercontent.com/gfwlist/*) cat subscription ;;
+  *raw.githubusercontent.com/steadyllm/reality_domain/main/run.sh) cat "$RUNNER" ;;
   *en.greatfire.org/api/verdict*) cat history.json ;;
   *en.greatfire.org/api/test*) cat detail.json ;;
   *raw.githubusercontent.com*)

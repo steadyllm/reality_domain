@@ -4,7 +4,13 @@
 
 Check REALITY targets, measure connection times, and monitor selected domains with optional Telegram alerts.
 
-**默认只检查内置域名。** 本地和管道运行均等同于 `--builtin-only`，不会扫描网段或查询公网 IP。传入域名时只检查指定域名。
+**一键运行最新版**，无需 Git 或 root。默认检查内置域名并开启 `--cn`，不会扫描网段或查询本机公网 IP。
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/steadyllm/reality_domain/main/run.sh | bash
+```
+
+此命令直接执行 GitHub `main` 分支的 [run.sh](./run.sh)。它会向 GreatFire 查询域名的公开记录，并下载 GFWList 在本地匹配。传入域名时只检查指定域名，请勿传入保密域名。
 
 > [!WARNING]
 > **机房端口扫描风险 / Port scanning can trigger abuse reports**
@@ -21,7 +27,18 @@ Check REALITY targets, measure connection times, and monitor selected domains wi
 
 ### 一键运行 / Run from a URL
 
-在 Linux 服务器上复制下方命令即可检查内置域名。命令下载[同一版本](https://github.com/steadyllm/reality_domain/tree/90517fec94b68dd5e74f93bc74bde76c33abdf8f)的主脚本和大陆可达性查询工具，两个文件都通过 SHA-256 校验后才运行，退出时清理临时文件。无需 root。
+`run.sh` 每次从 `main` 下载主脚本和 `reality_cn.pl`，使用 Perl 的 `Digest::SHA` 对照启动脚本中的 SHA-256 校验值，两个文件均通过才执行。退出时清理临时文件。若用于自动化，请先在 Bash 中执行 `set -o pipefail`，让启动脚本本身下载失败时也返回非零状态。
+
+通过 `bash -s --` 传入额外参数。例如，只查询指定域名的公开记录并输出 JSON：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/steadyllm/reality_domain/main/run.sh | bash -s -- --cn-only --json www.example.org
+```
+
+<details>
+<summary>固定版本命令（默认关闭第三方查询）</summary>
+
+下面的命令固定到[指定提交](https://github.com/steadyllm/reality_domain/tree/90517fec94b68dd5e74f93bc74bde76c33abdf8f)，使用 `sha256sum` 独立校验两个文件。无需 Git 或 root。
 
 ```bash
 (f=$(mktemp -d) || exit 1; trap 'rm -f "$f/check.sh" "$f/reality_cn.pl"; rmdir "$f"' EXIT; base=https://raw.githubusercontent.com/steadyllm/reality_domain/90517fec94b68dd5e74f93bc74bde76c33abdf8f; curl -qfsS "$base/reality_target_check.sh" -o "$f/check.sh" && curl -qfsS "$base/reality_cn.pl" -o "$f/reality_cn.pl" && printf '%s  %s\n' ec1a0241e6272c2bc9e245f691b3f2cac149f592cf91ca7669c8a8d4d5fc05ee "$f/check.sh" 7c934255cc95e75c13a57ba53ec0f53d3a07d8dd3849885dfb2e6c9bc44ae4b8 "$f/reality_cn.pl" | sha256sum -c - >&2 && bash "$f/check.sh" --builtin-only)
@@ -29,9 +46,11 @@ Check REALITY targets, measure connection times, and monitor selected domains wi
 
 末尾的 `--builtin-only` 可换为 `--cn` 来附加大陆可达性记录，或换为 `--cn-only --json www.example.org` 仅查指定域名的公开记录。升级脚本时需同时更新提交 SHA 和两个文件的校验值。
 
+</details>
+
 ### 中国大陆可达性参考 / China evidence
 
-默认关闭。启用后会向 [GreatFire](https://en.greatfire.org/data) 查询指定域名或内置域名的 HTTPS 首页历史，并下载 [GFWList](https://github.com/gfwlist/gfwlist) 在本地匹配。不会向这两个服务提交网段扫描发现的域名。请勿传入保密域名。
+`run.sh` 默认开启，直接运行主脚本或巡检脚本时默认关闭。启用后会向 [GreatFire](https://en.greatfire.org/data) 查询指定域名或内置域名的 HTTPS 首页历史，并下载 [GFWList](https://github.com/gfwlist/gfwlist) 在本地匹配。不会向这两个服务提交网段扫描发现的域名。请勿传入保密域名。
 
 ```bash
 # 与 reality_cn.pl 放在同一目录下运行
@@ -94,6 +113,8 @@ sudo bash reality_target_monitor.sh --uninstall
 ## 开发与检查
 
 在仓库根目录运行 `python3 -B -m unittest discover -s tests -v`。测试通过临时目录模拟网络、Telegram 和 cron，不需要真实密钥或 root 权限。
+
+发布新版主脚本或查询工具时，用 `shasum -a 256 reality_target_check.sh reality_cn.pl` 计算校验值，同步更新 `run.sh` 中对应的 `fetch` 行。管道测试会验证两个文件都与启动脚本匹配。
 
 提交前运行 `.githooks/pre-commit` 检查 Git 暂存区。要在当前仓库自动运行，可在确认没有其他自定义钩子后执行 `git config --local core.hooksPath .githooks`。检查会拦截被忽略的文件和部分常见凭据格式，仍需人工核对提交内容。
 
