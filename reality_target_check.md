@@ -53,7 +53,7 @@ OPENSSL="$(brew --prefix openssl@3)/bin/openssl" bash reality_target_check.sh ww
 
 指定域名优先级最高，其次是 `--builtin-only` 和 `--no-scan`。这些用法即使与 `--scan` 或 `--wide` 同时出现也不会扫描或查询公网 IP。两个扫描选项同时出现时，`--wide` 优先。以上规则与参数顺序无关。
 
-单独设置 `--ip`、`--jobs`、`--json` 或语言选项不会开启扫描。跳过扫描仍会解析域名并连接对应站点。
+单独设置 `--ip`、`--jobs`、`--json` 或语言选项不会开启扫描。常规检查即使跳过扫描也会解析域名并连接对应站点。只有 `--cn-only` 完全跳过本地目标检查和网段扫描。
 
 ```bash
 # 默认只检查内置域名
@@ -74,6 +74,31 @@ bash reality_target_check.sh --en --help
 ```
 
 开启网段扫描时，脚本先向标准错误输出警告。默认通过本机路由识别 IPv4，无法识别或识别到内网地址时可能访问 `https://api.ipify.org`。可用 `--ip` 明确指定参考 IPv4。公网出口地址本身不能证明你有权扫描相邻地址。
+
+### 大陆可达性记录
+
+把 [reality_cn.pl](./reality_cn.pl) 和调用它的脚本放在同一目录。需要 curl 和 Perl 的 `JSON::PP`、`Time::Local`、`MIME::Base64`、`Digest::MD5`、`Digest::SHA`、`Socket` 及 `File::Temp` 模块。
+
+- `--cn` 在常规检查中附加公开记录。指定的域名即使未通过本机 TLS 检查也会有独立的记录。未指定域名时只查询内置清单。
+- `--cn-only` 只读查询已存在的测量数据。即使组合了扫描参数，也不会连接目标、进行网段扫描或触发第三方实时拨测。
+- `--json` 在顶层增加 `china` 数组，按小写域名去重。只查询记录时 `mode` 为 `cn`。不启用这两个选项时，输出沿用原格式。
+
+数据来自 [GreatFire 公开 API](https://en.greatfire.org/data)（[测量方法与署名许可](https://en.greatfire.org/data/methodology)）和 [GFWList 订阅](https://github.com/gfwlist/gfwlist)。GreatFire 会收到查询的主机名。工具取 HTTPS 首页最近一次有结论的测量，超过 90 天或来源标为过期时不推断原因。时间是测量时间，查询时刻可能与其相隔多日。
+
+| 字段 | 解释 |
+| --- | --- |
+| `domain`、`test_id`、`measured_at` | 查询的主机名、GreatFire 测试编号和 UTC 时间，无记录时编号和时间为空 |
+| `greatfire` | 最近一次可解释的结果，如 `reachable`、`blocked`。过期、来源故障、无结论和跳过分别为 `stale`、`unavailable`、`unknown`、`skipped` |
+| `dns` | `poisoned` 表示 GreatFire 的 DNS 污染检测器给出阳性证据。仅解析 IP 不同不作此判断 |
+| `https_reset` | `observed` 表示 GreatFire 记录了连接重置。重置本身无法定位到 SNI |
+| `sni` | `suspected` 为本工具的推断。两种来源均无法直接证实按 SNI 阻断 |
+| `gfwlist` | `listed` 命中，`except` 例外，`no_match` 未命中。仅匹配域名及其子域、前导通配子域、明确的 HTTPS 首页和相应例外。忽略路径及正则表达式，不执行远端规则 |
+
+推断 SNI 风险要求同一条受阻测量中，DNS 检测明确未见污染，境外对照访问同 IP 得到 2xx，至少两条大陆记录均在无跳转、未获得 HTTP 响应时失败。至少一条需为 TLS 握手错误，其他记录必须也是握手错误或有重置证据的接收错误。单次超时、DNS 污染、名单命中均不满足条件。网站策略或普通 TLS 故障也可能导致相同现象。`not_observed` 只代表本次未观察到该异常，`unknown` 表示证据不足。
+
+源数据默认缓存于 `$HOME/.reality-cn-cache`，有效期 6 小时。目录权限 `700`，文件权限 `600`。可指定 `CN_CACHE_DIR`，设为空字符串则禁用磁盘缓存。请求不需要 API 密钥。名单校验失败、查询中断或详情缺失不会被当成正常。连续三次 GreatFire 网络请求失败时，本轮后续查询仅使用缓存。
+
+启用 `--install --cn` 后，巡检记录当前观测，在首次发现异常、异常类型变化或恢复时发送通知。缺失或过期的证据保留上次状态，发送失败将在下次重试。仅名单命中不触发通知。第三方观测与本机检查状态独立，不能据此判定某条 REALITY 线路是否可用。
 
 ### 并发与环境变量
 

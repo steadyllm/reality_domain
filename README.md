@@ -21,13 +21,26 @@ Check REALITY targets, measure connection times, and monitor selected domains wi
 
 ### 一键运行 / Run from a URL
 
-在 Linux 服务器上复制下方命令即可检查内置域名。命令固定到已审阅的[主脚本版本](https://github.com/steadyllm/reality_domain/blob/e151d868f298d8bde2c92af7f77fcf2d7c3dbb81/reality_target_check.sh)，下载成功且 `sha256sum` 校验通过后才运行，退出时清理临时文件。无需 root。
+在 Linux 服务器上复制下方命令即可检查内置域名。命令下载[同一版本](https://github.com/steadyllm/reality_domain/tree/90517fec94b68dd5e74f93bc74bde76c33abdf8f)的主脚本和大陆可达性查询工具，两个文件都通过 SHA-256 校验后才运行，退出时清理临时文件。无需 root。
 
 ```bash
-(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; curl -qfsS https://raw.githubusercontent.com/steadyllm/reality_domain/e151d868f298d8bde2c92af7f77fcf2d7c3dbb81/reality_target_check.sh -o "$f" && printf '%s  %s\n' dd8930bf5c3280599ff8da21f4b969cd70be11798604c679e19622559f91a38d "$f" | sha256sum -c - >&2 && bash "$f" --builtin-only)
+(f=$(mktemp -d) || exit 1; trap 'rm -f "$f/check.sh" "$f/reality_cn.pl"; rmdir "$f"' EXIT; base=https://raw.githubusercontent.com/steadyllm/reality_domain/90517fec94b68dd5e74f93bc74bde76c33abdf8f; curl -qfsS "$base/reality_target_check.sh" -o "$f/check.sh" && curl -qfsS "$base/reality_cn.pl" -o "$f/reality_cn.pl" && printf '%s  %s\n' ec1a0241e6272c2bc9e245f691b3f2cac149f592cf91ca7669c8a8d4d5fc05ee "$f/check.sh" 7c934255cc95e75c13a57ba53ec0f53d3a07d8dd3849885dfb2e6c9bc44ae4b8 "$f/reality_cn.pl" | sha256sum -c - >&2 && bash "$f/check.sh" --builtin-only)
 ```
 
-只检查指定域名并输出 JSON 时，将末尾的 `--builtin-only` 换为 `--json www.example.org`。升级主脚本时需同时更新提交 SHA 和文件校验值。
+末尾的 `--builtin-only` 可换为 `--cn` 来附加大陆可达性记录，或换为 `--cn-only --json www.example.org` 仅查指定域名的公开记录。升级脚本时需同时更新提交 SHA 和两个文件的校验值。
+
+### 中国大陆可达性参考 / China evidence
+
+默认关闭。启用后会向 [GreatFire](https://en.greatfire.org/data) 查询指定域名或内置域名的 HTTPS 首页历史，并下载 [GFWList](https://github.com/gfwlist/gfwlist) 在本地匹配。不会向这两个服务提交网段扫描发现的域名。请勿传入保密域名。
+
+```bash
+# 与 reality_cn.pl 放在同一目录下运行
+bash reality_target_check.sh --cn www.example.org
+bash reality_target_check.sh --cn-only --json www.example.org
+bash reality_target_monitor.sh --check --cn www.example.org
+```
+
+输出分别列出 DNS 污染、HTTPS 连接重置、疑似 SNI 封锁和名单命中。**名单命中或单次超时不能证明 SNI 封锁**。结果附测量时间，无法确定时显示证据不足。公开记录不改变本地测速排名，也不能代替实际客户端测试。[判定条件与缓存说明](./reality_target_check.md#大陆可达性记录)
 
 ### 从本地文件运行 / Run a local copy
 
@@ -72,7 +85,9 @@ sudo bash reality_target_monitor.sh --test
 sudo bash reality_target_monitor.sh --uninstall
 ```
 
-配置文件仅支持 `TARGETS`、`NODE_NAME`、`TG_TOKEN`、`TG_CHAT`、`WARN_DAYS` 和 `UI_LANG`。每行一个 `KEY="值"`，不执行 Shell 表达式。请保持权限为 `600`，真实凭据只保存在服务器上。Telegram 推送需要 Perl 的 `JSON::PP` 模块。
+要让每日巡检查询公开记录，请在项目目录运行 `sudo bash reality_target_monitor.sh --install --cn www.example.org`。它会安装辅助脚本并保存 `CN_CHECK=1`。改用 `--install --no-cn` 和同样的域名可关闭。单次 `--check` 不读取配置，需单独指定 `--cn`。
+
+配置文件仅支持 `TARGETS`、`NODE_NAME`、`TG_TOKEN`、`TG_CHAT`、`WARN_DAYS`、`UI_LANG` 和 `CN_CHECK`。每行一个 `KEY="值"`，不执行 Shell 表达式。请保持权限为 `600`，真实凭据只保存在服务器上。Telegram 推送需要 Perl 的 `JSON::PP` 模块。
 
 首页检查使用 GET，接受 2xx 和有效的同站 3xx。检查成功返回 `0`，目标异常或配置错误返回 `1`，通知发送失败返回 `2`。不配置 Telegram 时只记日志，`--test` 则要求两个 Telegram 字段都已配置。
 

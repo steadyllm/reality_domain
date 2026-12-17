@@ -200,7 +200,7 @@ exec /bin/mv "$@"
 
     def test_documented_download(self):
         cmd = next(line for line in (ROOT / "README.md").read_text().splitlines()
-                   if line.startswith("(f=$(mktemp)"))
+                   if line.startswith("(f=$(mktemp -d)"))
         for download, rc in [("partial", 22), ("corrupt", 1), ("helper", 1), ("ok", 0)]:
             with self.subTest(download=download):
                 out = self.execute(["bash", "-c", cmd], rc, {"DOWNLOAD": download})
@@ -208,6 +208,10 @@ exec /bin/mv "$@"
                 self.assertFalse(list(self.work.glob("tmp.*")))
                 if not rc:
                     self.assertIn("已跳过网段扫描", out)
+        offline = cmd.replace("--builtin-only)", "--cn-only --json localhost)")
+        out = self.execute(["bash", "-c", offline], 0, {"DOWNLOAD": "ok"})
+        self.assertIn('"greatfire":"skipped"', out)
+        self.assertFalse(list(self.work.glob("tmp.*")))
 
     def test_pre_commit_checks_index_without_printing_values(self):
         def git(*args):
