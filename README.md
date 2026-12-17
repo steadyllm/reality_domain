@@ -27,7 +27,9 @@ curl -fsSL https://raw.githubusercontent.com/steadyllm/reality_domain/main/run.s
 
 ### 一键运行 / Run from a URL
 
-`run.sh` 每次从 `main` 下载主脚本和 `reality_cn.pl`，使用 Perl 的 `Digest::SHA` 对照启动脚本中的 SHA-256 校验值，两个文件均通过才执行。退出时清理临时文件。若用于自动化，请先在 Bash 中执行 `set -o pipefail`，让启动脚本本身下载失败时也返回非零状态。
+`run.sh` 每次从 `main` 下载主脚本和 `reality_cn.pl`，用 `sha256sum` 或 OpenSSL 校验 SHA-256。校验失败时停止执行，退出时清理临时文件。若用于自动化，请先在 Bash 中执行 `set -o pipefail`，让启动脚本本身下载失败时也返回非零状态。
+
+**精简版 Debian** 可以直接使用上面的命令。缺少 `JSON::PP` 或 `Time::Local` 时，启动器从 [Perl 官方仓库的固定提交](https://github.com/Perl/perl5/tree/b62845c7186b0b6a8e4e83419e6b5ef64ceef3ed) 下载所需模块，校验后仅供本次运行使用，不安装系统软件。没有 `Digest::SHA` 时只关闭查询缓存，下载校验和 `--cn` 仍然生效。
 
 通过 `bash -s --` 传入额外参数。例如，只查询指定域名的公开记录并输出 JSON：
 
@@ -38,10 +40,10 @@ curl -fsSL https://raw.githubusercontent.com/steadyllm/reality_domain/main/run.s
 <details>
 <summary>固定版本命令（默认关闭第三方查询）</summary>
 
-下面的命令固定到[指定提交](https://github.com/steadyllm/reality_domain/tree/90517fec94b68dd5e74f93bc74bde76c33abdf8f)，使用 `sha256sum` 独立校验两个文件。无需 Git 或 root。
+下面的命令固定到[指定提交](https://github.com/steadyllm/reality_domain/tree/5a3be795b24b7ea624f2a985ab952dabdb16e324)，使用 `sha256sum` 独立校验两个文件。无需 Git 或 root。
 
 ```bash
-(f=$(mktemp -d) || exit 1; trap 'rm -f "$f/check.sh" "$f/reality_cn.pl"; rmdir "$f"' EXIT; base=https://raw.githubusercontent.com/steadyllm/reality_domain/90517fec94b68dd5e74f93bc74bde76c33abdf8f; curl -qfsS "$base/reality_target_check.sh" -o "$f/check.sh" && curl -qfsS "$base/reality_cn.pl" -o "$f/reality_cn.pl" && printf '%s  %s\n' ec1a0241e6272c2bc9e245f691b3f2cac149f592cf91ca7669c8a8d4d5fc05ee "$f/check.sh" 7c934255cc95e75c13a57ba53ec0f53d3a07d8dd3849885dfb2e6c9bc44ae4b8 "$f/reality_cn.pl" | sha256sum -c - >&2 && bash "$f/check.sh" --builtin-only)
+(f=$(mktemp -d) || exit 1; trap 'rm -f "$f/check.sh" "$f/reality_cn.pl"; rmdir "$f"' EXIT; base=https://raw.githubusercontent.com/steadyllm/reality_domain/5a3be795b24b7ea624f2a985ab952dabdb16e324; curl -qfsS "$base/reality_target_check.sh" -o "$f/check.sh" && curl -qfsS "$base/reality_cn.pl" -o "$f/reality_cn.pl" && printf '%s  %s\n' ec1a0241e6272c2bc9e245f691b3f2cac149f592cf91ca7669c8a8d4d5fc05ee "$f/check.sh" a2e9be1f60070f32147003ed3262c3a239051acff91db28f1c9c94b4568ac552 "$f/reality_cn.pl" | sha256sum -c - >&2 && bash "$f/check.sh" --builtin-only)
 ```
 
 末尾的 `--builtin-only` 可换为 `--cn` 来附加大陆可达性记录，或换为 `--cn-only --json www.example.org` 仅查指定域名的公开记录。升级脚本时需同时更新提交 SHA 和两个文件的校验值。

@@ -83,7 +83,9 @@ bash reality_target_check.sh --en --help
 
 ### 大陆可达性记录
 
-把 [reality_cn.pl](./reality_cn.pl) 和调用它的脚本放在同一目录。需要 curl 和 Perl 的 `JSON::PP`、`Time::Local`、`MIME::Base64`、`Digest::MD5`、`Digest::SHA`、`Socket` 及 `File::Temp` 模块。
+本地运行时，把 [reality_cn.pl](./reality_cn.pl) 和调用它的脚本放在同一目录。需要 curl 和 Perl 的 `JSON::PP`、`Time::Local`、`Socket` 及 `File::Temp`。如果缺少 `MIME::Base64` 或 `Digest::MD5`，脚本会改用系统的 `base64` 和 `md5sum` 解码并校验 GFWList。
+
+使用 [run.sh](./run.sh) 时，启动器会通过 `sha256sum` 或 OpenSSL 校验下载文件。仅安装 `perl-base` 的 Debian 服务器也可使用一键命令。缺少 `JSON::PP` 或 `Time::Local` 时，启动器会从 Perl 官方仓库下载固定版本的模块，逐个核对 SHA-256 后从临时目录加载，退出后删除。直接运行本地脚本和定时巡检不会自动下载模块。
 
 - `--cn` 在常规检查中附加公开记录。指定的域名即使未通过本机 TLS 检查也会有独立的记录。未指定域名时只查询内置清单。
 - `--cn-only` 只读查询已存在的测量数据。即使组合了扫描参数，也不会连接目标、进行网段扫描或触发第三方实时拨测。
@@ -102,7 +104,7 @@ bash reality_target_check.sh --en --help
 
 推断 SNI 风险要求同一条受阻测量中，DNS 检测明确未见污染，境外对照访问同 IP 得到 2xx，至少两条大陆记录均在无跳转、未获得 HTTP 响应时失败。至少一条需为 TLS 握手错误，其他记录必须也是握手错误或有重置证据的接收错误。单次超时、DNS 污染、名单命中均不满足条件。网站策略或普通 TLS 故障也可能导致相同现象。`not_observed` 只代表本次未观察到该异常，`unknown` 表示证据不足。
 
-源数据默认缓存于 `$HOME/.reality-cn-cache`，有效期 6 小时。目录权限 `700`，文件权限 `600`。可指定 `CN_CACHE_DIR`，设为空字符串则禁用磁盘缓存。请求不需要 API 密钥。名单校验失败、查询中断或详情缺失不会被当成正常。连续三次 GreatFire 网络请求失败时，本轮后续查询仅使用缓存。
+源数据默认缓存于 `$HOME/.reality-cn-cache`，有效期 6 小时。目录权限 `700`，文件权限 `600`。可指定 `CN_CACHE_DIR`，设为空字符串或缺少 Perl 的 `Digest::SHA` 时禁用磁盘缓存。请求不需要 API 密钥。名单校验失败、查询中断或详情缺失不会被当成正常。连续三次 GreatFire 网络请求失败时，本轮后续查询仅使用缓存。
 
 启用 `--install --cn` 后，巡检记录当前观测，在首次发现异常、异常类型变化或恢复时发送通知。缺失或过期的证据保留上次状态，发送失败将在下次重试。仅名单命中不触发通知。第三方观测与本机检查状态独立，不能据此判定某条 REALITY 线路是否可用。
 
