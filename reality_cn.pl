@@ -4,15 +4,14 @@ use strict;
 use warnings;
 use utf8;
 use JSON::PP;
-use MIME::Base64 qw(decode_base64);
-use Digest::MD5 qw(md5_base64);
-use Digest::SHA qw(sha256_hex);
 use File::Temp qw(tempfile);
 use Time::Local qw(timegm);
 use Socket qw(inet_pton AF_INET AF_INET6);
 
-binmode STDOUT, ':encoding(UTF-8)';
+# Output is Unicode text. The :encoding layer needs Encode, absent in perl-base.
+binmode STDOUT, ':utf8';
 umask 0077;
+my $native_list = eval { require MIME::Base64; require Digest::MD5; 1 };
 my ($format, $lang, @input) = @ARGV;
 die "Usage: perl reality_cn.pl json|table|monitor zh|en domain ...\n"
     unless @input && $format =~ /^(json|table|monitor)$/ && $lang =~ /^(zh|en)$/;
@@ -23,6 +22,7 @@ my $base = 'https://en.greatfire.org/api';
 my $failures = 0;
 my $subscription = 'https://raw.githubusercontent.com/gfwlist/gfwlist/master/gfwlist.txt';
 my $cache = $ENV{CN_CACHE_DIR} // (defined $ENV{HOME} ? "$ENV{HOME}/.reality-cn-cache" : '');
+$cache = '' unless eval { require Digest::SHA; 1 };
 if (length $cache) {
     mkdir $cache, 0700 unless -e $cache;
     my @s = lstat $cache;
@@ -32,7 +32,7 @@ if (length $cache) {
 # Cache only parsed, structurally valid replies. Never execute remote rules.
 sub fetch {
     my ($url, $parse) = @_;
-    my $path = "$cache/" . sha256_hex($url);
+    my $path = $cache ? "$cache/" . Digest::SHA::sha256_hex($url) : '';
     if ($cache && -f $path && !-l $path) {
         my @s = stat $path;
         if (@s && $s[7] <= $limit && time >= $s[9] && time - $s[9] < 21600
@@ -72,14 +72,40 @@ sub fetch {
     return $value;
 }
 
+# On minimal Linux, coreutils can decode and verify the subscription instead.
+# Pass bounded input by private file, never as shell text or command arguments.
+sub filter_bytes {
+    my ($input, @command) = @_;
+    my $file = File::Temp->new(TMPDIR => 1);
+    print {$file} $input or die;
+    close $file or die;
+    push @command, '-i' if $^O eq 'darwin' && $command[0] eq 'base64';
+    open my $pipe, '-|', @command, $file->filename or die;
+    local $/;
+    my $output = <$pipe>;
+    close $pipe or die;
+    return $output;
+}
+
+sub list_checksum {
+    my ($data) = @_;
+    return Digest::MD5::md5_base64($data) if $native_list;
+    my ($hex) = filter_bytes($data, 'md5sum') =~ /\A([a-f0-9]{32})\s/ or die;
+    my $sum = filter_bytes(pack('H*', $hex), 'base64');
+    $sum =~ s/==\s*\z//;
+    return $sum;
+}
+
 # Restrict matching to host rules and literal HTTPS roots. No downloaded regex.
 sub parse_list {
     my ($raw) = @_;
     return unless $raw =~ m{\A[A-Za-z0-9+/=\s]+\z};
-    my @lines = grep { length } split /\r?\n/, decode_base64($raw);
+    $raw =~ s/\s+//g;
+    my $decoded = $native_list ? MIME::Base64::decode_base64($raw) : filter_bytes($raw, 'base64', '-d');
+    my @lines = grep { length } split /\r?\n/, $decoded;
     return unless @lines && $lines[0] =~ /^\[AutoProxy [\d.]+\]$/;
     my ($sum) = map { /^! Checksum:\s*([\w+\/]+)$/ ? $1 : () } @lines;
-    return unless $sum && $sum eq md5_base64(join("\n", grep { !/^! Checksum:/ } @lines) . "\n");
+    return unless $sum && $sum eq list_checksum(join("\n", grep { !/^! Checksum:/ } @lines) . "\n");
     my %rules;
     for my $line (@lines) {
         my $allow = $line =~ s/^\@\@//;

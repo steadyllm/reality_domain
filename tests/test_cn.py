@@ -3,6 +3,7 @@ import base64
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
+import shutil
 import subprocess
 
 from test_monitor import OfflineCase, ROOT
@@ -83,6 +84,47 @@ class ChinaTests(OfflineCase):
                     self.assertIn("--invalid", out)
                 self.assertFalse((self.work / "ran-unverified-code").exists())
                 self.assertFalse(list(self.work.glob("tmp.*")))
+
+    def test_minimal_perl(self):
+        cache = self.work / "cache"
+        for module in ("Digest/SHA.pm", "Digest/MD5.pm", "MIME/Base64.pm", "Encode.pm"):
+            path = self.work / module
+            path.parent.mkdir(exist_ok=True)
+            path.write_text('die "missing module";\n')
+        env = {"DOWNLOAD": "ok", "PERL5LIB": str(self.work), "CN_CACHE_DIR": str(cache)}
+        cmd = ["bash", self.env["RUNNER"], "--cn-only", "--json", "www.example.org"]
+        out = self.execute(cmd, 0, env)
+        row = json.loads(out.splitlines()[0])["china"][0]
+        self.assertEqual((row["gfwlist"], row["greatfire"], row["sni"]),
+                         ("listed", "blocked", "suspected"))
+        self.assertFalse(cache.exists())
+        self.assertFalse(list(self.work.glob("tmp.*")))
+        sub = self.work / "subscription"
+        bad = base64.b64decode(sub.read_bytes()).replace(b"example.org", b"example.net")
+        sub.write_bytes(base64.b64encode(bad))
+        self.assertIn('"gfwlist":"unavailable"', self.execute(cmd, 0, env))
+
+    def test_tampered_module(self):
+        for module in ("JSON/PP.pm", "Time/Local.pm"):
+            with self.subTest(module=module):
+                path = self.work / module
+                path.parent.mkdir()
+                path.write_text('die "missing module";\n')
+                out = self.execute(["bash", self.env["RUNNER"], "--cn-only", "localhost"],
+                                   1, {"DOWNLOAD": "ok", "PERL5LIB": str(self.work)})
+                self.assertIn("SHA-256 mismatch for lib/" + module, out)
+                self.assertFalse(list(self.work.glob("tmp.*")))
+                path.unlink()
+
+    def test_openssl_fallback(self):
+        # Use a PATH without sha256sum or shasum.
+        for name in ("bash", "cat", "cp", "dirname", "mktemp", "perl", "rm"):
+            (self.work / name).symlink_to(shutil.which(name, path=self.env["PATH"]))
+        env = {"PATH": str(self.work), "OPENSSL": shutil.which("openssl", path="/usr/bin:/bin")}
+        cmd = ["bash", self.env["RUNNER"], "--cn-only", "--json", "localhost"]
+        self.assertIn('"greatfire":"skipped"', self.execute(cmd, 0, {**env, "DOWNLOAD": "ok"}))
+        self.assertIn("SHA-256 mismatch", self.execute(cmd, 1, {**env, "DOWNLOAD": "corrupt"}))
+        self.assertFalse(list(self.work.glob("tmp.*")))
 
     def test_dns_poison_takes_precedence_over_tls_failures(self):
         self.fixture(dns=5)
